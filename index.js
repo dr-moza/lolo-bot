@@ -9,10 +9,11 @@ const PORT = process.env.PORT || 3000;
 
 const OPENROUTER_API_KEY = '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';
 
-// رقمك بصيغة التليفون + صيغة الـ LID اللي ظهرت في اللوج بتاعك
+// رقمك + الـ LID القديم والجديد
 const ALLOWED_SENDERS = [
     '201200913057@s.whatsapp.net',
-    '224249402884238@lid'
+    '224249402884238@lid',
+    '64858502467603@lid'
 ];
 
 let qrCodeData = '';
@@ -90,12 +91,12 @@ async function startBot() {
             const senderAlt = msg.key.remoteJidAlt || '';
             console.log('Message received from:', sender, 'Alt:', senderAlt);
 
-            // السماح لرقمك سواء وصل برقم التليفون أو بالـ LID
             if (!ALLOWED_SENDERS.includes(sender) && !ALLOWED_SENDERS.includes(senderAlt)) return;
 
             const userText = msg.message.conversation || msg.message.extendedTextMessage?.text;
             if (!userText) return;
 
+            console.log('Processing text from Moaaz:', userText);
             chatHistory.push({ role: "user", content: userText });
             if (chatHistory.length > 26) chatHistory = [chatHistory[0], ...chatHistory.slice(-25)];
 
@@ -116,6 +117,7 @@ async function startBot() {
 
                 let replyText = response.data.choices[0].message.content.replace(/\*[^*]*\*/g, '').trim();
                 chatHistory.push({ role: "assistant", content: replyText });
+                console.log('Sending reply:', replyText);
 
                 const voiceTriggers = ['فويس', 'صوتك', 'ريكورد', 'اتكلمي', 'voice'];
                 const askedForVoice = voiceTriggers.some(w => userText.toLowerCase().includes(w));
