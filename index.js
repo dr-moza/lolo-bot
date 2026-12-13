@@ -7,15 +7,18 @@ const pino = require('pino');
 const app = express();
 const PORT = process.env.PORT || 3000;
 
-// === بياناتك متظبطة وجاهزة ===
 const OPENROUTER_API_KEY = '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';
-const MY_NUMBER = '201200913057@s.whatsapp.net';
+
+// رقمك بصيغة التليفون + صيغة الـ LID اللي ظهرت في اللوج بتاعك
+const ALLOWED_SENDERS = [
+    '201200913057@s.whatsapp.net',
+    '224249402884238@lid'
+];
 
 let qrCodeData = '';
 let isConnected = false;
 let lastStatus = 'جاري الاتصال بسيرفرات واتساب...';
 
-// شخصية لولو وذاكرتها (بدون أي قيود)
 let chatHistory = [
     {
         role: "system",
@@ -47,14 +50,14 @@ async function startBot() {
     try {
         const { state, saveCreds } = await useMultiFileAuthState('auth_info');
         const { version } = await fetchLatestBaileysVersion();
-        console.log('Using WA version:', version);
 
         const sock = makeWASocket({
             version,
             auth: state,
             logger: pino({ level: 'error' }),
             printQRInTerminal: false,
-            browser: ['Ubuntu', 'Chrome', '20.0.04']
+            browser: ['Ubuntu', 'Chrome', '20.0.04'],
+            syncFullHistory: false
         });
 
         sock.ev.on('creds.update', saveCreds);
@@ -64,7 +67,6 @@ async function startBot() {
             if (qr) {
                 qrCodeData = qr;
                 lastStatus = 'تم توليد الكود! اعمل Refresh';
-                console.log('QR Code generated!');
             }
             if (connection === 'open') {
                 isConnected = true;
@@ -74,7 +76,6 @@ async function startBot() {
                 isConnected = false;
                 const statusCode = lastDisconnect?.error?.output?.statusCode;
                 lastStatus = `انقطع الاتصال (${statusCode})، جاري إعادة المحاولة...`;
-                console.log('Connection closed, code:', statusCode);
                 if (statusCode !== DisconnectReason.loggedOut) {
                     setTimeout(startBot, 3000);
                 }
@@ -86,7 +87,11 @@ async function startBot() {
             if (!msg.message || msg.key.fromMe) return;
 
             const sender = msg.key.remoteJid;
-            if (sender !== MY_NUMBER) return;
+            const senderAlt = msg.key.remoteJidAlt || '';
+            console.log('Message received from:', sender, 'Alt:', senderAlt);
+
+            // السماح لرقمك سواء وصل برقم التليفون أو بالـ LID
+            if (!ALLOWED_SENDERS.includes(sender) && !ALLOWED_SENDERS.includes(senderAlt)) return;
 
             const userText = msg.message.conversation || msg.message.extendedTextMessage?.text;
             if (!userText) return;
@@ -125,7 +130,7 @@ async function startBot() {
 
                 await sock.sendPresenceUpdate('paused', sender);
             } catch (err) {
-                console.error('Error:', err.message);
+                console.error('AI/Send Error:', err.response?.data || err.message);
             }
         });
     } catch (err) {
