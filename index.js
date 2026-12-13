@@ -1,4 +1,4 @@
-const { default: makeWASocket, useMultiFileAuthState, DisconnectReason } = require('@whiskeysockets/baileys');
+const { default: makeWASocket, useMultiFileAuthState, DisconnectReason, fetchLatestBaileysVersion } = require('@whiskeysockets/baileys');
 const express = require('express');
 const QRCode = require('qrcode');
 const axios = require('axios');
@@ -13,6 +13,7 @@ const MY_NUMBER = '201200913057@s.whatsapp.net';
 
 let qrCodeData = '';
 let isConnected = false;
+let lastStatus = 'جاري الاتصال بسيرفرات واتساب...';
 
 // شخصية لولو وذاكرتها (بدون أي قيود)
 let chatHistory = [
@@ -30,12 +31,11 @@ app.get('/', async (req, res) => {
         const qrImage = await QRCode.toDataURL(qrCodeData);
         return res.send(`<div style="text-align:center;font-family:Arial;margin-top:30px;"><h2>امسح الكود ده من واتساب الرقم التاني (الأجهزة المرتبطة):</h2><img src="${qrImage}" style="width:300px;"/></div>`);
     }
-    res.send('<div style="text-align:center;font-family:Arial;margin-top:50px;"><h3>جاري تجهيز الكود... اعمل Refresh للصفحة بعد 5 ثواني</h3></div>');
+    res.send(`<div style="text-align:center;font-family:Arial;margin-top:50px;"><h3>${lastStatus}</h3><p>اعمل Refresh للصفحة بعد 5 ثواني</p></div>`);
 });
 
 app.listen(PORT, () => console.log(`Server running on port ${PORT}`));
 
-// دالة توليد صوت بنت سريعة ومجانية من السحابة
 async function getFemaleVoice(text) {
     const cleanText = text.replace(/[^\u0600-\u06FF\s،؟!a-zA-Z0-9]/g, '').trim();
     const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(cleanText)}&tl=ar&client=tw-ob`;
@@ -44,77 +44,94 @@ async function getFemaleVoice(text) {
 }
 
 async function startBot() {
-    const { state, saveCreds } = await useMultiFileAuthState('auth_info');
+    try {
+        const { state, saveCreds } = await useMultiFileAuthState('auth_info');
+        const { version } = await fetchLatestBaileysVersion();
+        console.log('Using WA version:', version);
 
-    const sock = makeWASocket({
-        auth: state,
-        logger: pino({ level: 'silent' }),
-        printQRInTerminal: false
-    });
+        const sock = makeWASocket({
+            version,
+            auth: state,
+            logger: pino({ level: 'error' }),
+            printQRInTerminal: false,
+            browser: ['Ubuntu', 'Chrome', '20.0.04']
+        });
 
-    sock.ev.on('creds.update', saveCreds);
+        sock.ev.on('creds.update', saveCreds);
 
-    sock.ev.on('connection.update', (update) => {
-        const { connection, lastDisconnect, qr } = update;
-        if (qr) qrCodeData = qr;
-        if (connection === 'open') {
-            isConnected = true;
-            qrCodeData = '';
-            console.log('Lolo Connected!');
-        } else if (connection === 'close') {
-            isConnected = false;
-            const shouldReconnect = lastDisconnect?.error?.output?.statusCode !== DisconnectReason.loggedOut;
-            if (shouldReconnect) startBot();
-        }
-    });
-
-    sock.ev.on('messages.upsert', async ({ messages }) => {
-        const msg = messages[0];
-        if (!msg.message || msg.key.fromMe) return;
-
-        const sender = msg.key.remoteJid;
-        if (sender !== MY_NUMBER) return; // ترد عليك إنت بس
-
-        const userText = msg.message.conversation || msg.message.extendedTextMessage?.text;
-        if (!userText) return;
-
-        chatHistory.push({ role: "user", content: userText });
-        if (chatHistory.length > 26) chatHistory = [chatHistory[0], ...chatHistory.slice(-25)];
-
-        try {
-            await sock.sendPresenceUpdate('composing', sender);
-
-            const response = await axios.post('https://openrouter.ai/api/v1/chat/completions', {
-                model: "cognitivecomputations/dolphin-mistral-24b-venice-edition:free",
-                messages: chatHistory,
-                temperature: 0.85,
-                max_tokens: 130
-            }, {
-                headers: {
-                    'Authorization': `Bearer ${OPENROUTER_API_KEY}`,
-                    'Content-Type': 'application/json'
-                }
-            });
-
-            let replyText = response.data.choices[0].message.content.replace(/\*[^*]*\*/g, '').trim();
-            chatHistory.push({ role: "assistant", content: replyText });
-
-            const voiceTriggers = ['فويس', 'صوتك', 'ريكورد', 'اتكلمي', 'voice'];
-            const askedForVoice = voiceTriggers.some(w => userText.toLowerCase().includes(w));
-
-            if (askedForVoice || Math.random() < 0.25) {
-                await sock.sendPresenceUpdate('recording', sender);
-                const audioBuffer = await getFemaleVoice(replyText);
-                await sock.sendMessage(sender, { audio: audioBuffer, mimetype: 'audio/mp4', ptt: true });
-            } else {
-                await sock.sendMessage(sender, { text: replyText });
+        sock.ev.on('connection.update', (update) => {
+            const { connection, lastDisconnect, qr } = update;
+            if (qr) {
+                qrCodeData = qr;
+                lastStatus = 'تم توليد الكود! اعمل Refresh';
+                console.log('QR Code generated!');
             }
+            if (connection === 'open') {
+                isConnected = true;
+                qrCodeData = '';
+                console.log('Lolo Connected!');
+            } else if (connection === 'close') {
+                isConnected = false;
+                const statusCode = lastDisconnect?.error?.output?.statusCode;
+                lastStatus = `انقطع الاتصال (${statusCode})، جاري إعادة المحاولة...`;
+                console.log('Connection closed, code:', statusCode);
+                if (statusCode !== DisconnectReason.loggedOut) {
+                    setTimeout(startBot, 3000);
+                }
+            }
+        });
 
-            await sock.sendPresenceUpdate('paused', sender);
-        } catch (err) {
-            console.error('Error:', err.message);
-        }
-    });
+        sock.ev.on('messages.upsert', async ({ messages }) => {
+            const msg = messages[0];
+            if (!msg.message || msg.key.fromMe) return;
+
+            const sender = msg.key.remoteJid;
+            if (sender !== MY_NUMBER) return;
+
+            const userText = msg.message.conversation || msg.message.extendedTextMessage?.text;
+            if (!userText) return;
+
+            chatHistory.push({ role: "user", content: userText });
+            if (chatHistory.length > 26) chatHistory = [chatHistory[0], ...chatHistory.slice(-25)];
+
+            try {
+                await sock.sendPresenceUpdate('composing', sender);
+
+                const response = await axios.post('https://openrouter.ai/api/v1/chat/completions', {
+                    model: "cognitivecomputations/dolphin-mistral-24b-venice-edition:free",
+                    messages: chatHistory,
+                    temperature: 0.85,
+                    max_tokens: 130
+                }, {
+                    headers: {
+                        'Authorization': `Bearer ${OPENROUTER_API_KEY}`,
+                        'Content-Type': 'application/json'
+                    }
+                });
+
+                let replyText = response.data.choices[0].message.content.replace(/\*[^*]*\*/g, '').trim();
+                chatHistory.push({ role: "assistant", content: replyText });
+
+                const voiceTriggers = ['فويس', 'صوتك', 'ريكورد', 'اتكلمي', 'voice'];
+                const askedForVoice = voiceTriggers.some(w => userText.toLowerCase().includes(w));
+
+                if (askedForVoice || Math.random() < 0.25) {
+                    await sock.sendPresenceUpdate('recording', sender);
+                    const audioBuffer = await getFemaleVoice(replyText);
+                    await sock.sendMessage(sender, { audio: audioBuffer, mimetype: 'audio/mp4', ptt: true });
+                } else {
+                    await sock.sendMessage(sender, { text: replyText });
+                }
+
+                await sock.sendPresenceUpdate('paused', sender);
+            } catch (err) {
+                console.error('Error:', err.message);
+            }
+        });
+    } catch (err) {
+        lastStatus = `خطأ في التشغيل: ${err.message}`;
+        console.error('StartBot Error:', err);
+    }
 }
 
 startBot();
